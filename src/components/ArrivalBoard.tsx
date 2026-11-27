@@ -28,6 +28,7 @@ interface ArrivalBoardProps {
   busStopCode: string;
   busStop: BusStop | undefined;
   arrivalData: BusArrivalResponse | null;
+  errorMessage?: string | null;
   isLoading: boolean;
   nowMs: number;
   countdownSec: number;
@@ -38,18 +39,21 @@ interface ArrivalBoardProps {
   onToggleAutoRefresh: () => void;
   onSimulateUnknownStop: (code: string) => void;
   onBrowseDirectory: () => void;
+  onOpenApiSetup: () => void;
 }
 
 type ServiceFilter = 'all' | 'dd' | 'wab';
 
-function LoadBars({ load }: { load: 'SEA' | 'SDA' | 'LSD' }) {
-  const filled = load === 'SEA' ? 1 : load === 'SDA' ? 2 : 3;
+function LoadBars({ load }: { load: 'SEA' | 'SDA' | 'LSD' | '' }) {
+  const filled = load === 'SEA' ? 1 : load === 'SDA' ? 2 : load === 'LSD' ? 3 : 0;
   const activeColor =
     load === 'SEA'
       ? 'bg-emerald-600'
       : load === 'SDA'
         ? 'bg-amber-500'
-        : 'bg-red-600';
+        : load === 'LSD'
+          ? 'bg-red-600'
+          : 'bg-slate-200';
 
   return (
     <span
@@ -81,6 +85,15 @@ function SecondaryArrivalSlot({
   const load = getLoadDisplay(slot.Load);
   const deck = getBusTypeLabel(slot.Type);
 
+  if (eta.isEmpty) {
+    return (
+      <div className="flex flex-col justify-center min-w-[84px]">
+        <span className="font-mono text-sm tabular-nums text-slate-400">—</span>
+        <span className="text-[11px] text-slate-400 mt-0.5">No schedule</span>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col justify-center min-w-[84px]">
       <div className="flex items-baseline gap-1.5">
@@ -106,6 +119,7 @@ export function ArrivalBoard({
   busStopCode,
   busStop,
   arrivalData,
+  errorMessage,
   isLoading,
   nowMs,
   countdownSec,
@@ -116,6 +130,7 @@ export function ArrivalBoard({
   onToggleAutoRefresh,
   onSimulateUnknownStop,
   onBrowseDirectory,
+  onOpenApiSetup,
 }: ArrivalBoardProps) {
   const [serviceFilterText, setServiceFilterText] = useState('');
   const [activeFilter, setActiveFilter] = useState<ServiceFilter>('all');
@@ -125,12 +140,11 @@ export function ArrivalBoard({
     if (!arrivalData) return [];
 
     return arrivalData.Services.filter((svc) => {
+      const destLabel = (svc.NextBus.DestinationName || '').toLowerCase();
       if (
         serviceFilterText.trim() &&
         !svc.ServiceNo.toLowerCase().includes(serviceFilterText.trim().toLowerCase()) &&
-        !svc.NextBus.DestinationName.toLowerCase().includes(
-          serviceFilterText.trim().toLowerCase()
-        )
+        !destLabel.includes(serviceFilterText.trim().toLowerCase())
       ) {
         return false;
       }
@@ -147,8 +161,41 @@ export function ArrivalBoard({
     });
   }, [arrivalData, serviceFilterText, activeFilter]);
 
-  // Unknown bus stop code state
-  if (!isLoading && !busStop) {
+  // Error state from live API
+  if (!isLoading && errorMessage && !arrivalData) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-4">
+        <div className="font-mono text-lg font-bold text-slate-900 bg-slate-100 border border-slate-200 inline-block px-3.5 py-1.5 rounded-lg">
+          {busStopCode}
+        </div>
+        <div className="max-w-lg mx-auto space-y-1.5">
+          <h2 className="font-display text-xl font-bold text-slate-900">
+            Unable to load arrival times
+          </h2>
+          <p className="text-sm text-red-700">{errorMessage}</p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={onOpenApiSetup}
+            className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+          >
+            Check API Setup
+          </button>
+          <button
+            type="button"
+            onClick={onBrowseDirectory}
+            className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+          >
+            Browse Included Stops
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Unknown bus stop code state (when neither live API nor local catalog has it)
+  if (!isLoading && !busStop && !arrivalData) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center space-y-4">
         <div className="font-mono text-lg font-bold text-slate-900 bg-slate-100 border border-slate-200 inline-block px-3.5 py-1.5 rounded-lg">
@@ -159,7 +206,7 @@ export function ArrivalBoard({
             Stop {busStopCode} is not in the local preview catalog
           </h2>
           <p className="text-sm text-slate-600">
-            The frontend currently ships with 18 major Singapore stops across Central, East, West, North, and North-East regions. Once you connect the LTA DataMall API, all 5,000+ stops will resolve automatically.
+            Add your LTA_ACCOUNT_KEY on the server to pull live DataMall v3 arrivals for all 5,000+ Singapore bus stops, or simulate this stop locally.
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -197,7 +244,7 @@ export function ArrivalBoard({
               </h1>
             </div>
 
-            {busStop && (
+            {busStop ? (
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
                 {nickname && (
                   <>
@@ -215,9 +262,38 @@ export function ArrivalBoard({
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{busStop.Services.length} services</span>
+                <span className="tabular-nums">
+                  {arrivalData?.Services.length ?? busStop.Services.length} services
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
+                <span>Singapore Bus Stop {busStopCode}</span>
+                {arrivalData && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{arrivalData.Services.length} services</span>
+                  </>
+                )}
               </div>
             )}
+
+            {arrivalData?.source === 'live' ? (
+              <p className="text-xs font-medium text-emerald-700">
+                Live LTA DataMall v3 feed
+              </p>
+            ) : arrivalData?.notice ? (
+              <p className="text-xs text-slate-500">
+                {arrivalData.notice}{' '}
+                <button
+                  type="button"
+                  onClick={onOpenApiSetup}
+                  className="font-semibold text-red-600 hover:text-red-700 underline underline-offset-2"
+                >
+                  Open API Setup
+                </button>
+              </p>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -423,28 +499,39 @@ export function ArrivalBoard({
                   <div className="md:col-span-7 grid grid-cols-3 md:grid-cols-7 gap-3 md:gap-4 items-center pt-1 md:pt-0 border-t border-slate-100 md:border-t-0">
                     {/* 1st Bus */}
                     <div className="md:col-span-3 flex flex-col justify-center">
-                      <div className="flex items-baseline gap-2">
-                        <span
-                          className={`font-mono text-xl sm:text-2xl font-bold tabular-nums ${
-                            nextEta.isArriving ? 'text-red-600' : 'text-slate-950'
-                          }`}
-                        >
-                          {nextEta.label}
-                        </span>
-                        <span className="font-mono text-xs tabular-nums text-slate-400">
-                          {formatClockTime(svc.NextBus.EstimatedArrival)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <LoadBars load={svc.NextBus.Load} />
-                        <span className={`text-xs font-semibold ${nextLoad.textClass}`}>
-                          {nextLoad.label}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300">·</span>
-                        <span className="font-mono text-xs text-slate-600">
-                          {nextDeck.short}
-                        </span>
-                      </div>
+                      {nextEta.isEmpty ? (
+                        <>
+                          <span className="font-mono text-base font-semibold tabular-nums text-slate-400">
+                            —
+                          </span>
+                          <span className="text-xs text-slate-400 mt-0.5">No est.</span>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex items-baseline gap-2">
+                            <span
+                              className={`font-mono text-xl sm:text-2xl font-bold tabular-nums ${
+                                nextEta.isArriving ? 'text-red-600' : 'text-slate-950'
+                              }`}
+                            >
+                              {nextEta.label}
+                            </span>
+                            <span className="font-mono text-xs tabular-nums text-slate-400">
+                              {formatClockTime(svc.NextBus.EstimatedArrival)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <LoadBars load={svc.NextBus.Load} />
+                            <span className={`text-xs font-semibold ${nextLoad.textClass}`}>
+                              {nextLoad.label}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="font-mono text-xs text-slate-600">
+                              {nextDeck.short}
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* 2nd Bus */}

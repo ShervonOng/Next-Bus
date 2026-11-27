@@ -21,7 +21,7 @@ import {
 const FAVORITES_STORAGE_KEY = 'nextbus_sg_favorites_v1';
 const RECENT_STORAGE_KEY = 'nextbus_sg_recent_v1';
 const ACTIVE_STOP_STORAGE_KEY = 'nextbus_sg_active_stop_v1';
-const REFRESH_INTERVAL_SEC = 15;
+const REFRESH_INTERVAL_SEC = 20;
 
 function loadInitialFavorites(): FavoriteStopItem[] {
   try {
@@ -69,6 +69,7 @@ export default function App() {
   const [recentCodes, setRecentCodes] = useState<string[]>(loadInitialRecent);
 
   const [arrivalData, setArrivalData] = useState<BusArrivalResponse | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isAutoRefresh, setIsAutoRefresh] = useState<boolean>(true);
@@ -109,11 +110,17 @@ export default function App() {
         setIsLoading(true);
       }
 
+      setErrorMessage(null);
       try {
         const result = await fetchBusArrivals(stopCode);
         setArrivalData(result);
         setNowMs(Date.now());
         setCountdownSec(REFRESH_INTERVAL_SEC);
+      } catch (err) {
+        setArrivalData(null);
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to fetch bus arrival data.'
+        );
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -256,6 +263,7 @@ export default function App() {
                   busStopCode={currentStopCode}
                   busStop={currentStop}
                   arrivalData={arrivalData}
+                  errorMessage={errorMessage}
                   isLoading={isLoading}
                   nowMs={nowMs}
                   countdownSec={countdownSec}
@@ -266,6 +274,7 @@ export default function App() {
                   onToggleAutoRefresh={() => setIsAutoRefresh((prev) => !prev)}
                   onSimulateUnknownStop={handleSimulateUnknownStop}
                   onBrowseDirectory={() => setActiveView('directory')}
+                  onOpenApiSetup={() => setActiveView('api-guide')}
                 />
               </div>
             </div>

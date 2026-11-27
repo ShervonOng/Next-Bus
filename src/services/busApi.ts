@@ -1,5 +1,6 @@
 import { SINGAPORE_BUS_STOPS } from '../data/singaporeBusData';
 import {
+  ApiHealthResponse,
   BusArrivalResponse,
   BusArrivalSlot,
   BusLoad,
@@ -9,19 +10,8 @@ import {
   BusType,
 } from '../types/bus';
 
-/**
- * Frontend API Service Layer (LTA DataMall BusArrival v2 compatible)
- *
- * Currently backed by a deterministic live-ticking Singapore simulation engine.
- * When connecting your real backend proxy later, replace `fetchBusArrivals`
- * with a call to your backend endpoint, e.g.:
- *   const res = await fetch(`/api/lta/bus-arrival?BusStopCode=${busStopCode}`);
- *   return res.json();
- */
-
 const customPreviewStops = new Map<string, BusStop>();
 
-// Deterministic hash helper so each bus stop + service gets consistent yet varied timing
 function hashCode(input: string): number {
   let hash = 0;
   for (let i = 0; i < input.length; i += 1) {
@@ -39,7 +29,6 @@ function getSimulatedLoad(seed: number): BusLoad {
 }
 
 function getSimulatedType(serviceNo: string, seed: number): BusType {
-  // Express / feeder / trunk heuristic matching real SG fleets
   if (serviceNo.startsWith('29') || serviceNo.startsWith('38') || serviceNo === '123M') {
     return seed % 4 === 0 ? 'BD' : 'SD';
   }
@@ -120,17 +109,7 @@ export function searchBusStops(query: string): BusStop[] {
   });
 }
 
-export async function fetchBusArrivals(
-  busStopCode: string
-): Promise<BusArrivalResponse | null> {
-  // Subtle realistic fetch delay (120ms)
-  await new Promise((resolve) => setTimeout(resolve, 120));
-
-  const stop = getBusStopByCode(busStopCode);
-  if (!stop) {
-    return null;
-  }
-
+function buildSimulatedArrivals(stop: BusStop, notice?: string): BusArrivalResponse {
   const nowSeconds = Math.floor(Date.now() / 1000);
 
   const Services: BusServiceArrival[] = stop.Services.map((meta) => {
@@ -138,13 +117,11 @@ export async function fetchBusArrivals(
     const seedBase = hashCode(`${stop.BusStopCode}-${meta.serviceNo}`);
     const phaseOffset = seedBase % headwaySec;
 
-    // Continuous cyclic ETA calculation so buses naturally approach & roll over
     const cycle1 = headwaySec - ((nowSeconds + phaseOffset) % headwaySec);
     const eta1Sec = Math.max(15, cycle1);
     const eta2Sec = eta1Sec + headwaySec + ((seedBase % 3) - 1) * 45;
     const eta3Sec = eta2Sec + headwaySec + ((seedBase % 5) - 2) * 35;
 
-    // Shift seed bucket every time a bus completes a cycle
     const cycleNumber = Math.floor((nowSeconds + phaseOffset) / headwaySec);
 
     return {
@@ -156,7 +133,6 @@ export async function fetchBusArrivals(
     };
   });
 
-  // Sort bus services numerically (with letter suffixes like 123M right after 123)
   Services.sort((a, b) => {
     const numA = parseInt(a.ServiceNo, 10);
     const numB = parseInt(b.ServiceNo, 10);
@@ -168,26 +144,145 @@ export async function fetchBusArrivals(
     BusStopCode: stop.BusStopCode,
     Services,
     FetchedAt: new Date().toISOString(),
+    source: 'preview',
+    notice,
   };
+}
+
+function enrichLiveServices(
+  busStopCode: string,
+  services: BusServiceArrival[]
+): BusServiceArrival[] {
+  const localStop = getBusStopByCode(busStopCode);
+
+  const enriched = services.map((svc) => {
+    const localMeta = localStop?.Services.find(
+      (s) => s.serviceNo.toUpperCase() === svc.ServiceNo.toUpperCase()
+    );
+    const destStop = svc.NextBus?.DestinationCode
+      ? getBusStopByCode(svc.NextBus.DestinationCode)
+      : undefined;
+
+    const resolvedDestName =
+      svc.NextBus?.DestinationName ||
+      destStop?.Description ||
+      localMeta?.destination ||
+      (svc.NextBus?.DestinationCode
+        ? `Stop ${svc.NextBus.DestinationCode}`
+        : 'Terminus');
+
+    return {
+      ...svc,
+      NextBus: {
+        ...svc.NextBus,
+        DestinationName: resolvedDestName,
+      },
+    };
+  });
+
+  enriched.sort((a, b) => {
+    const numA = parseInt(a.ServiceNo, 10);
+    const numB = parseInt(b.ServiceNo, 10);
+    if (numA !== numB) return numA - numB;
+    return a.ServiceNo.localeCompare(b.ServiceNo);
+  });
+
+  return enriched;
+}
+
+export async function fetchApiHealth(): Promise<ApiHealthResponse> {
+  const res = await fetch('/api/health');
+  if (!res.ok) {
+    throw new Error(`Health check failed with status ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchBusArrivals(
+  busStopCode: string,
+  serviceNo?: string
+): Promise<BusArrivalResponse | null> {
+  const trimmedCode = busStopCode.trim();
+  if (!/^\d{5}$/.test(trimmedCode)) {
+    return null;
+  }
+
+  const endpoint = new URL('/api/busarrival', window.location.origin);
+  endpoint.searchParams.set('BusStopCode', trimmedCode);
+  if (serviceNo?.trim()) {
+    endpoint.searchParams.set('ServiceNo', serviceNo.trim());
+  }
+
+  try {
+    const response = await fetch(endpoint.toString());
+
+    if (response.ok) {
+      const payload = (await response.json()) as BusArrivalResponse;
+      return {
+        BusStopCode: payload.BusStopCode || trimmedCode,
+        Services: enrichLiveServices(trimmedCode, payload.Services ?? []),
+        FetchedAt: payload.FetchedAt || new Date().toISOString(),
+        source: 'live',
+      };
+    }
+
+    const errBody = (await response.json().catch(() => null)) as {
+      code?: string;
+      error?: string;
+    } | null;
+
+    if (errBody?.code === 'MISSING_API_KEY') {
+      const localStop = getBusStopByCode(trimmedCode);
+      if (!localStop) return null;
+      return buildSimulatedArrivals(
+        localStop,
+        'Preview mode: set LTA_ACCOUNT_KEY on the server to switch to live DataMall v3 arrivals.'
+      );
+    }
+
+    throw new Error(errBody?.error || `Arrival request failed (${response.status})`);
+  } catch (err) {
+    const localStop = getBusStopByCode(trimmedCode);
+    if (localStop) {
+      const reason =
+        err instanceof Error ? err.message : 'Unable to reach /api/busarrival.';
+      return buildSimulatedArrivals(
+        localStop,
+        `Preview fallback: ${reason}`
+      );
+    }
+    throw err;
+  }
 }
 
 export function formatMinutesUntil(isoTimestamp: string, nowMs: number): {
   label: string;
   minutes: number;
   isArriving: boolean;
+  isEmpty: boolean;
 } {
+  if (!isoTimestamp) {
+    return { label: '—', minutes: -1, isArriving: false, isEmpty: true };
+  }
+
   const targetMs = new Date(isoTimestamp).getTime();
+  if (Number.isNaN(targetMs)) {
+    return { label: '—', minutes: -1, isArriving: false, isEmpty: true };
+  }
+
   const diffSec = Math.floor((targetMs - nowMs) / 1000);
   const minutes = Math.floor(diffSec / 60);
 
   if (diffSec <= 59) {
-    return { label: 'Arr', minutes: 0, isArriving: true };
+    return { label: 'Arr', minutes: 0, isArriving: true, isEmpty: false };
   }
-  return { label: `${minutes} min`, minutes, isArriving: false };
+  return { label: `${minutes} min`, minutes, isArriving: false, isEmpty: false };
 }
 
 export function formatClockTime(isoTimestamp: string): string {
+  if (!isoTimestamp) return '';
   const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString('en-SG', {
     hour: '2-digit',
     minute: '2-digit',

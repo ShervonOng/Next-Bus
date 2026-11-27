@@ -1,38 +1,46 @@
-import { Check, Copy } from 'lucide-react';
-import { useState } from 'react';
+import { Activity, Check, Copy } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { fetchApiHealth } from '../services/busApi';
+import { ApiHealthResponse } from '../types/bus';
 
-const SERVER_SNIPPET = `// Express backend proxy (keeps LTA_ACCOUNT_KEY out of the browser)
-app.get('/api/lta/bus-arrival', async (req, res) => {
-  const busStopCode = String(req.query.BusStopCode ?? '').trim();
-  if (!/^\\d{5}$/.test(busStopCode)) {
-    return res.status(400).json({ error: 'Valid 5-digit BusStopCode required' });
-  }
+const ENV_SNIPPET = `# Add to your server environment variables (e.g. .env or hosting Secrets):
+LTA_ACCOUNT_KEY=your_lta_datamall_account_key`;
 
-  const response = await fetch(
-    \`https://datamall2.mytransport.sg/ltaodataservice/v3/BusArrival?BusStopCode=\${busStopCode}\`,
-    {
-      headers: {
-        AccountKey: process.env.LTA_ACCOUNT_KEY ?? '',
-        accept: 'application/json',
-      },
-    }
-  );
+const ENDPOINTS_SNIPPET = `# Health check (verifies server + whether LTA_ACCOUNT_KEY is set)
+GET /api/health
 
-  const data = await response.json();
-  res.json(data);
-});`;
+# All services at bus stop 04121 (LTA DataMall v3, 20s refresh)
+GET /api/busarrival?BusStopCode=04121
 
-const CLIENT_SNIPPET = `// In src/services/busApi.ts — swap fetchBusArrivals() implementation:
-export async function fetchBusArrivals(busStopCode: string): Promise<BusArrivalResponse> {
-  const res = await fetch(\`/api/lta/bus-arrival?BusStopCode=\${encodeURIComponent(busStopCode)}\`);
-  if (!res.ok) throw new Error('Failed to fetch LTA arrival data');
-  return res.json();
-}`;
+# Single bus service at stop 04121
+GET /api/busarrival?BusStopCode=04121&ServiceNo=7`;
 
 export function ApiSetupView() {
-  const [copiedKey, setCopiedKey] = useState<'server' | 'client' | null>(null);
+  const [health, setHealth] = useState<ApiHealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'env' | 'endpoints' | null>(null);
 
-  const copySnippet = async (text: string, key: 'server' | 'client') => {
+  const runHealthCheck = async () => {
+    setCheckingHealth(true);
+    setHealthError(null);
+    try {
+      const result = await fetchApiHealth();
+      setHealth(result);
+    } catch (err) {
+      setHealthError(
+        err instanceof Error ? err.message : 'Could not reach /api/health'
+      );
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
+  useEffect(() => {
+    runHealthCheck();
+  }, []);
+
+  const copySnippet = async (text: string, key: 'env' | 'endpoints') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
@@ -46,21 +54,137 @@ export function ApiSetupView() {
     <section aria-label="LTA DataMall API integration guide" className="max-w-4xl space-y-8">
       <div className="border-b border-slate-200 pb-5">
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-          LTA DataMall API Integration Guide
+          LTA DataMall v3 Connection
         </h1>
         <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-          This frontend is already structured around the LTA DataMall Bus Arrival response schema. When you are ready to connect live Singapore telemetry, proxy requests through a backend route so your AccountKey stays private.
+          Serverless endpoints are mounted under <span className="font-mono text-slate-800">/api/health.ts</span> and <span className="font-mono text-slate-800">/api/busarrival.ts</span>. Provide your <span className="font-mono text-slate-800">LTA_ACCOUNT_KEY</span> in the server environment to pull live Singapore bus arrival times.
         </p>
+      </div>
+
+      {/* Live /api/health Status Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-slate-700" aria-hidden="true" />
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Server Health & Key Status
+            </h2>
+          </div>
+
+          {healthError ? (
+            <p className="text-sm text-red-700">{healthError}</p>
+          ) : health ? (
+            <div className="text-sm text-slate-600 space-y-0.5">
+              <p>
+                Endpoint <span className="font-mono text-slate-900">/api/health</span> responded{' '}
+                <span className="font-semibold text-emerald-700">OK</span>
+                <span aria-hidden="true"> · </span>
+                <span>
+                  LTA_ACCOUNT_KEY:{' '}
+                  <strong
+                    className={
+                      health.ltaKeyConfigured ? 'text-emerald-700' : 'text-amber-700'
+                    }
+                  >
+                    {health.ltaKeyConfigured ? 'Configured' : 'Not set yet'}
+                  </strong>
+                </span>
+              </p>
+              <p className="text-xs font-mono text-slate-500">
+                Upstream: {health.upstream}
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">Checking /api/health...</p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={runHealthCheck}
+          disabled={checkingHealth}
+          className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+        >
+          {checkingHealth ? 'Checking...' : 'Check /api/health'}
+        </button>
+      </div>
+
+      {/* Environment Key Configuration */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              01. Set LTA_ACCOUNT_KEY in Environment Variables
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              The key is read strictly on the server via process.env.LTA_ACCOUNT_KEY and sent in the AccountKey header.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => copySnippet(ENV_SNIPPET, 'env')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0"
+          >
+            {copiedKey === 'env' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+        <pre className="p-5 bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
+          <code>{ENV_SNIPPET}</code>
+        </pre>
+      </div>
+
+      {/* Endpoint Usage */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              02. Serverless Endpoints
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Supports optional ServiceNo query filtering and 20-second LTA DataMall v3 refresh cadence.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => copySnippet(ENDPOINTS_SNIPPET, 'endpoints')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0"
+          >
+            {copiedKey === 'endpoints' ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+        <pre className="p-5 bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
+          <code>{ENDPOINTS_SNIPPET}</code>
+        </pre>
       </div>
 
       {/* Schema Mapping Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h2 className="font-display text-base font-bold text-slate-900">
-            Pre-wired Data Contract
+            LTA DataMall v3 Field Mapping
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Defined in src/types/bus.ts and consumed by src/services/busApi.ts
+            Defined in src/types/bus.ts and mapped cleanly in /api/busarrival.ts
           </p>
         </div>
 
@@ -97,74 +221,6 @@ export function ApiSetupView() {
             </tbody>
           </table>
         </div>
-      </div>
-
-      {/* Step 1: Server Proxy */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              01. Add Server Proxy Route
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Store your DataMall key in LTA_ACCOUNT_KEY and forward BusStopCode requests from Express.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => copySnippet(SERVER_SNIPPET, 'server')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0"
-          >
-            {copiedKey === 'server' ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy</span>
-              </>
-            )}
-          </button>
-        </div>
-        <pre className="p-5 bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-          <code>{SERVER_SNIPPET}</code>
-        </pre>
-      </div>
-
-      {/* Step 2: Client Hookup */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              02. Update src/services/busApi.ts
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Replace the local simulation function in fetchBusArrivals with your proxy fetch call.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => copySnippet(CLIENT_SNIPPET, 'client')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0"
-          >
-            {copiedKey === 'client' ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy</span>
-              </>
-            )}
-          </button>
-        </div>
-        <pre className="p-5 bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-          <code>{CLIENT_SNIPPET}</code>
-        </pre>
       </div>
     </section>
   );

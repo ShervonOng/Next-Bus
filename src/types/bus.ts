@@ -9,14 +9,14 @@ export type SingaporeRegion = 'Central' | 'East' | 'West' | 'North' | 'North-Eas
 export interface BusArrivalSlot {
   OriginCode: string;
   DestinationCode: string;
-  DestinationName: string;
-  EstimatedArrival: string; // ISO 8601 timestamp
+  DestinationName?: string;
+  EstimatedArrival: string; // ISO 8601 timestamp or "" if no bus scheduled
   Latitude: string;
   Longitude: string;
   VisitNumber: string;
-  Load: BusLoad;
+  Load: BusLoad | '';
   Feature: 'WAB' | '';
-  Type: BusType;
+  Type: BusType | '';
 }
 
 export interface BusServiceArrival {
@@ -31,6 +31,16 @@ export interface BusArrivalResponse {
   BusStopCode: string;
   Services: BusServiceArrival[];
   FetchedAt: string;
+  source?: 'live' | 'preview';
+  notice?: string;
+}
+
+export interface ApiHealthResponse {
+  status: string;
+  service: string;
+  ltaKeyConfigured: boolean;
+  upstream: string;
+  timestamp: string;
 }
 
 export interface BusStopServiceMeta {

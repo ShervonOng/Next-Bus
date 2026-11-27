@@ -1,6 +1,6 @@
 import { BusLoad, BusOperator, BusType } from '../types/bus';
 
-export function getLoadDisplay(load: BusLoad): {
+export function getLoadDisplay(load: BusLoad | ''): {
   label: string;
   textClass: string;
   barClass: string;
@@ -24,10 +24,16 @@ export function getLoadDisplay(load: BusLoad): {
         textClass: 'text-red-700',
         barClass: 'bg-red-600',
       };
+    default:
+      return {
+        label: 'No info',
+        textClass: 'text-slate-400',
+        barClass: 'bg-slate-300',
+      };
   }
 }
 
-export function getBusTypeLabel(type: BusType): {
+export function getBusTypeLabel(type: BusType | ''): {
   short: string;
   full: string;
 } {
@@ -38,10 +44,12 @@ export function getBusTypeLabel(type: BusType): {
       return { short: 'BD', full: 'Articulated Bendy' };
     case 'SD':
       return { short: 'SD', full: 'Single-Deck' };
+    default:
+      return { short: '—', full: 'Standard' };
   }
 }
 
-export function getOperatorName(operator: BusOperator): string {
+export function getOperatorName(operator: BusOperator | string): string {
   switch (operator) {
     case 'SBST':
       return 'SBS Transit';
@@ -51,5 +59,7 @@ export function getOperatorName(operator: BusOperator): string {
       return 'Tower Transit';
     case 'GAS':
       return 'Go-Ahead SG';
+    default:
+      return operator || 'Operator';
   }
 }
